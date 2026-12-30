@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hidden Passage</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #121016;
+      color: #f0e6d2;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .frame {
+      position: relative;
+      width: min(96vw, 1024px);
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 2px solid #3a3142;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.7), 0 0 40px rgba(255, 180, 90, 0.08);
+      background: #1b1722;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud {
+      width: min(96vw, 1024px);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 10px;
+      font-size: 13px;
+      color: #b7ab9a;
+      padding: 0 4px;
+    }
+
+    .hud strong {
+      color: #f6d59c;
+      letter-spacing: 0.04em;
+    }
+
+    .keys {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    kbd {
+      background: #27222e;
+      border: 1px solid #4a4054;
+      border-bottom-width: 2px;
+      border-radius: 4px;
+      padding: 1px 6px;
+      font-family: inherit;
+      font-size: 11px;
+      color: #f0e6d2;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+  <div class="hud">
+    <div><strong>HIDDEN PASSAGE</strong> — Chamber 1</div>
+    <div class="keys">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> (or <kbd>WASD</kbd>) Move</span>
+      <span><kbd>R</kbd> Reset</span>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const WIDTH = canvas.width;   // 960
+    const HEIGHT = canvas.height; // 540
+    const TILE = 40;
+
+    // Player starting position
+    const START_POS = { x: 96, y: 420 };
+
+    // Level geometry: outer walls, floor, and interior stone ruin walls/ledges
+    const solids = [
+      // Floor (two rows high visually, solid top at y = 460)
+      { x: 0, y: 460, w: WIDTH, h: 80, kind: "floor" },
+      // Ceiling
+      { x: 0, y: 0, w: WIDTH, h: 40, kind: "wall" },
+      // Left outer wall
+      { x: 0, y: 40, w: 40, h: 420, kind: "wall" },
+      // Right outer wall
+      { x: WIDTH - 40, y: 40, w: 40, h: 420, kind: "wall" },
+
+      // Interior stone walls / platforms
+      { x: 220, y: 380, w: 120, h: 28, kind: "platform" },
+      { x: 400, y: 310, w: 160, h: 28, kind: "platform" },
+      { x: 640, y: 370, w: 120, h: 90, kind: "wall" },
+      { x: 760, y: 260, w: 160, h: 28, kind: "platform" },
+      { x: 120, y: 240, w: 120, h: 28, kind: "platform" },
+      { x: 480, y: 170, w: 120, h: 28, kind: "platform" }
+    ];
+
+    // Wall torches for warm adventure atmosphere
+    const torches = [
+      { x: 140, y: 350 },
+      { x: 480, y: 240 },
+      { x: 840, y: 190 }
+    ];
+
+    // Subtle floating dust motes
+    const motes = Array.from({ length: 28 }, (_, i) => ({
+      x: (i * 73) % (WIDTH - 80) + 40,
+      y: (i * 41) % (HEIGHT - 120) + 60,
+      r: 1 + (i % 3) * 0.6,
+      speed: 8 + (i % 5) * 4,
+      phase: i * 0.9
+    }));
+
+    // Hanging vines along ceiling
+    const vines = [
+      { x: 95, len: 70 },
+      { x: 112, len: 45 },
+      { x: 310, len: 95 },
+      { x: 325, len: 55 },
+      { x: 590, len: 80 },
+      { x: 710, len: 110 },
+      { x: 726, len: 65 },
+      { x: 865, len: 60 }
+    ];
+
+    // Player state
+    const player = {
+      x: START_POS.x,
+      y: START_POS.y - 40,
+      w: 28,
+      h: 40,
+      vx: 0,
+      vy: 0,
+      facing: 1,
+      moving: false,
+      walkTime: 0
+    };
+
+    const keys = {
+      left: false,
+      right: false,
+      up: false,
+      down: false
+    };
+
+    const MOVE_SPEED = 240;
+
+    function resetPlayer() {
+      player.x = START_POS.x;
+      player.y = START_POS.y - player.h;
+      player.vx = 0;
+      player.vy = 0;
+      player.facing = 1;
+      player.moving = false;
+      player.walkTime = 0;
+    }
+
+    window.addEventListener("keydown", (e) => {
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = true;
+      if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = true;
+      if (e.code === "ArrowUp" || e.code === "KeyW") keys.up = true;
+      if (e.code === "ArrowDown" || e.code === "KeyS") keys.down = true;
+      if (e.code === "KeyR") resetPlayer();
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
+      if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = false;
+      if (e.code === "ArrowUp" || e.code === "KeyW") keys.up = false;
+      if (e.code === "ArrowDown" || e.code === "KeyS") keys.down = false;
+    });
+
+    function intersects(a, b) {
+      return (
+        a.x < b.x + b.w &&
+        a.x + a.w > b.x &&
+        a.y < b.y + b.h &&
+        a.y + a.h > b.y
+      );
+    }
+
+    function update(dt) {
+      // 4-directional movement
+      let dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      let dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+
+      // Normalize diagonal speed
+      if (dx !== 0 && dy !== 0) {
+        const inv = 1 / Math.SQRT2;
+        dx *= inv;
+        dy *= inv;
+      }
+
+      player.vx = dx * MOVE_SPEED;
+      player.vy = dy * MOVE_SPEED;
+      player.moving = dx !== 0 || dy !== 0;
+
+      if (dx !== 0) player.facing = dx > 0 ? 1 : -1;
+      if (player.moving) player.walkTime += dt * 10;
+      else player.walkTime = 0;
+
+      // Move X & resolve collisions
+      player.x += player.vx * dt;
+      for (const s of solids) {
+        if (intersects(player, s)) {
+          if (player.vx > 0) player.x = s.x - player.w;
+          else if (player.vx < 0) player.x = s.x + s.w;
+        }
+      }
+
+      // Move Y & resolve collisions
+      player.y += player.vy * dt;
+      for (const s of solids) {
+        if (intersects(player, s)) {
+          if (player.vy > 0) player.y = s.y - player.h;
+          else if (player.vy < 0) player.y = s.y + s.h;
+        }
+      }
+    }
+
+    function drawBackground(time) {
+      // Deep cavern gradient
+      const bg = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+      bg.addColorStop(0, "#1c1824");
+      bg.addColorStop(0.55, "#282230");
+      bg.addColorStop(1, "#1e1a24");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      // Subtle background stone brick grid
+      ctx.strokeStyle = "rgba(255, 235, 200, 0.035)";
+      ctx.lineWidth = 1;
+      for (let y = 40; y < 460; y += 36) {
+        const offset = ((y / 36) % 2) * 32;
+        ctx.beginPath();
+        ctx.moveTo(40, y);
+        ctx.lineTo(WIDTH - 40, y);
+        ctx.stroke();
+        for (let x = 40 + offset; x < WIDTH - 40; x += 64) {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x, y + 36);
+          ctx.stroke();
+        }
+      }
+
+      // Distant ruined archway silhouettes
+      const archPositions = [200, 480, 760];
+      for (const ax of archPositions) {
+        ctx.fillStyle = "rgba(15, 12, 20, 0.42)";
+        ctx.beginPath();
+        ctx.moveTo(ax - 75, 460);
+        ctx.lineTo(ax - 75, 220);
+        ctx.arc(ax, 220, 75, Math.PI, 0, false);
+        ctx.lineTo(ax + 75, 460);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(195, 170, 130, 0.08)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      }
+
+      // Mysterious recessed hidden passage outline on upper-right ledge
+      const doorX = 835;
+      const doorY = 178;
+      ctx.fillStyle = "#120f17";
+      ctx.beginPath();
+      ctx.moveTo(doorX - 28, doorY + 82);
+      ctx.lineTo(doorX - 28, doorY + 28);
+      ctx.arc(doorX, doorY + 28, 28, Math.PI, 0, false);
+      ctx.lineTo(doorX + 28, doorY + 82);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = "rgba(246, 213, 156, 0.25)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Hanging vines
+      ctx.strokeStyle = "#3e5c45";
+      ctx.lineWidth = 3;
+      for (const v of vines) {
+        const sway = Math.sin(time * 0.0012 + v.x * 0.05) * 4;
+        ctx.beginPath();
+        ctx.moveTo(v.x, 40);
+        ctx.quadraticCurveTo(v.x + sway, 40 + v.len * 0.5, v.x + sway * 1.4, 40 + v.len);
+        ctx.stroke();
+
+        // Small leaves
+        ctx.fillStyle = "#4d7355";
+        for (let ly = 56; ly < 40 + v.len; ly += 18) {
+          const lx = v.x + sway * ((ly - 40) / v.len);
+          ctx.beginPath();
+          ctx.ellipse(lx + 4, ly, 4, 2.5, 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Torch glows and flames
+      for (const t of torches) {
+        const flicker = Math.sin(time * 0.01 + t.x) * 6;
+        const glow = ctx.createRadialGradient(t.x, t.y - 6, 4, t.x, t.y - 6, 130 + flicker);
+        glow.addColorStop(0, "rgba(255, 190, 95, 0.28)");
+        glow.addColorStop(0.5, "rgba(255, 130, 50, 0.09)");
+        glow.addColorStop(1, "rgba(255, 120, 40, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y - 6, 130 + flicker, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Sconce bracket
+        ctx.fillStyle = "#4a3c36";
+        ctx.fillRect(t.x - 4, t.y, 8, 22);
+        ctx.fillStyle = "#6e5544";
+        ctx.fillRect(t.x - 7, t.y - 2, 14, 5);
+
+        // Flame
+        ctx.fillStyle = "#ffb84d";
+        ctx.beginPath();
+        ctx.moveTo(t.x - 6, t.y - 2);
+        ctx.quadraticCurveTo(t.x + flicker * 0.25, t.y - 22, t.x + 6, t.y - 2);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = "#fff1b8";
+        ctx.beginPath();
+        ctx.arc(t.x, t.y - 6, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawSolids() {
+      for (const s of solids) {
+        if (s.kind === "floor") {
+          // Earthy stone floor
+          const grad = ctx.createLinearGradient(0, s.y, 0, s.y + s.h);
+          grad.addColorStop(0, "#4c4352");
+          grad.addColorStop(0.22, "#3a3240");
+          grad.addColorStop(1, "#231e28");
+          ctx.fillStyle = grad;
+          ctx.fillRect(s.x, s.y, s.w, s.h);
+
+          // Top moss/stone highlight trim
+          ctx.fillStyle = "#527058";
+          ctx.fillRect(s.x, s.y, s.w, 6);
+          ctx.fillStyle = "#6a8e70";
+          ctx.fillRect(s.x, s.y, s.w, 2);
+
+          // Floor flagstones
+          ctx.strokeStyle = "rgba(18, 14, 22, 0.5)";
+          ctx.lineWidth = 2;
+          for (let x = 0; x < s.w; x += 48) {
+            ctx.beginPath();
+            ctx.moveTo(x, s.y + 6);
+            ctx.lineTo(x, s.y + 34);
+            ctx.stroke();
+          }
+          ctx.beginPath();
+          ctx.moveTo(0, s.y + 34);
+          ctx.lineTo(s.w, s.y + 34);
+          ctx.stroke();
+        } else if (s.kind === "wall") {
+          ctx.fillStyle = "#3b3342";
+          ctx.fillRect(s.x, s.y, s.w, s.h);
+
+          // Inner bevel highlight
+          ctx.strokeStyle = "#584d63";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(s.x + 1, s.y + 1, s.w - 2, s.h - 2);
+
+          // Subtle brick seams
+          ctx.strokeStyle = "rgba(15, 12, 20, 0.45)";
+          ctx.lineWidth = 1.5;
+          for (let by = s.y + 28; by < s.y + s.h; by += 28) {
+            ctx.beginPath();
+            ctx.moveTo(s.x, by);
+            ctx.lineTo(s.x + s.w, by);
+            ctx.stroke();
+          }
+        } else if (s.kind === "platform") {
+          ctx.fillStyle = "#483f50";
+          ctx.fillRect(s.x, s.y, s.w, s.h);
+
+          // Mossy stone ledge top
+          ctx.fillStyle = "#5b7d60";
+          ctx.fillRect(s.x, s.y, s.w, 5);
+
+          ctx.strokeStyle = "#241e2a";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(s.x + 1, s.y + 1, s.w - 2, s.h - 2);
+        }
+      }
+    }
+
+    function drawStartMarker(time) {
+      const pulse = 0.5 + 0.5 * Math.sin(time * 0.004);
+      const cx = START_POS.x + player.w / 2;
+      const baseY = START_POS.y + 40;
+
+      // Subtle glowing starting pad on the floor
+      ctx.fillStyle = `rgba(120, 210, 175, ${0.18 + pulse * 0.14})`;
+      ctx.fillRect(cx - 26, baseY - 4, 52, 6);
+
+      ctx.strokeStyle = `rgba(150, 235, 200, ${0.45 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - 26, baseY - 2);
+      ctx.lineTo(cx + 26, baseY - 2);
+      ctx.stroke();
+    }
+
+    function drawPlayer() {
+      const { x, y, w, h, facing, moving, walkTime } = player;
+      const bob = moving ? Math.abs(Math.sin(walkTime)) * 2 : 0;
+      const legSwing = moving ? Math.sin(walkTime) * 3 : 0;
+
+      // Soft contact shadow
+      ctx.fillStyle = "rgba(0, 0, 0, 0.32)";
+      ctx.beginPath();
+      ctx.ellipse(x + w / 2, y + h, w * 0.52, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cloak / body
+      ctx.fillStyle = "#c95f4a";
+      ctx.fillRect(x + 3, y + 14 - bob, w - 6, h - 18);
+
+      // Boots with simple walk cycle
+      ctx.fillStyle = "#2e2420";
+      ctx.fillRect(x + 4 + legSwing, y + h - 6, 8, 6);
+      ctx.fillRect(x + w - 12 - legSwing, y + h - 6, 8, 6);
+
+      // Head / face
+      ctx.fillStyle = "#f2cfa6";
+      ctx.fillRect(x + 6, y + 3 - bob, w - 12, 13);
+
+      // Hair / cap
+      ctx.fillStyle = "#4d352a";
+      ctx.fillRect(x + 5, y - bob, w - 10, 6);
+
+      // Eye
+      ctx.fillStyle = "#1d1614";
+      const eyeX = facing === 1 ? x + w - 11 : x + 8;
+      ctx.fillRect(eyeX, y + 8 - bob, 3, 3);
+
+      // Small lantern held at front
+      const handX = facing === 1 ? x + w - 1 : x + 1;
+      ctx.fillStyle = "#ffd98a";
+      ctx.beginPath();
+      ctx.arc(handX, y + 25 - bob, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawMotes(time) {
+      ctx.fillStyle = "rgba(255, 232, 185, 0.38)";
+      for (const m of motes) {
+        const mx = m.x + Math.sin(time * 0.001 + m.phase) * 14;
+        const my = ((m.y - time * 0.001 * m.speed) % (HEIGHT - 120) + (HEIGHT - 120)) % (HEIGHT - 120) + 50;
+        ctx.beginPath();
+        ctx.arc(mx, my, m.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    let lastTime = 0;
+    function loop(time) {
+      if (!lastTime) lastTime = time;
+      const dt = Math.min((time - lastTime) / 1000, 0.05);
+      lastTime = time;
+
+      update(dt);
+
+      drawBackground(time);
+      drawSolids();
+      drawStartMarker(time);
+      drawPlayer();
+      drawMotes(time);
+
+      requestAnimationFrame(loop);
+    }
+
+    resetPlayer();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
